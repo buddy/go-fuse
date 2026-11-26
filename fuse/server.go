@@ -205,6 +205,41 @@ func defaultPanicHandler(logger *log.Logger, obj any) Status {
 // See the "Mount styles" section in the package documentation if you want to
 // know about the inner workings of the mount process. Usually you do not.
 func NewServer(fs RawFileSystem, mountPoint string, opts *MountOptions) (*Server, error) {
+	ms := newServer(fs, opts)
+	mountPoint = filepath.Clean(mountPoint)
+	if !filepath.IsAbs(mountPoint) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		mountPoint = filepath.Clean(filepath.Join(cwd, mountPoint))
+	}
+	fd, err := mount(mountPoint, ms.opts, ms.ready)
+	if err != nil {
+		return nil, err
+	}
+
+	ms.mountPoint = mountPoint
+	ms.fuseFD, err = ms.newFuseFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	ms.protocolServer.writev = ms.fuseFD.writev
+
+	if code := ms.handleInit(); !code.Ok() {
+		ms.fuseFD.close()
+		// TODO - unmount as well?
+		return nil, fmt.Errorf("init: %s", code)
+	}
+
+	// This prepares for Serve being called somewhere, either
+	// synchronously or asynchronously.
+	ms.fuseFD.loops.Add(1)
+	return ms, nil
+}
+
+// newServer sets up a Server, before it has a connection.
+func newServer(fs RawFileSystem, opts *MountOptions) *Server {
 	if opts == nil {
 		opts = &MountOptions{
 			MaxBackground: _DEFAULT_BACKGROUND_TASKS,
@@ -249,36 +284,7 @@ func NewServer(fs RawFileSystem, mountPoint string, opts *MountOptions) (*Server
 		buf = alignSlice(buf, unsafe.Sizeof(WriteIn{}), logicalBlockSize, uintptr(readBufSize))
 		return buf
 	}
-	mountPoint = filepath.Clean(mountPoint)
-	if !filepath.IsAbs(mountPoint) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		mountPoint = filepath.Clean(filepath.Join(cwd, mountPoint))
-	}
-	fd, err := mount(mountPoint, &o, ms.ready)
-	if err != nil {
-		return nil, err
-	}
-
-	ms.mountPoint = mountPoint
-	ms.fuseFD, err = ms.newFuseFD(fd)
-	if err != nil {
-		return nil, err
-	}
-	ms.protocolServer.writev = ms.fuseFD.writev
-
-	if code := ms.handleInit(); !code.Ok() {
-		ms.fuseFD.close()
-		// TODO - unmount as well?
-		return nil, fmt.Errorf("init: %s", code)
-	}
-
-	// This prepares for Serve being called somewhere, either
-	// synchronously or asynchronously.
-	ms.fuseFD.loops.Add(1)
-	return ms, nil
+	return ms
 }
 
 func requestAccountingSizes(maxWrite int) (readBufSize, readBufBytes, reqAllocBytes int) {
@@ -622,7 +628,7 @@ func (ms *Server) PruneNotify(nodes []uint64) Status {
 
 // ResendNotify asks the kernel to send again the requests that were
 // read from the connection but not answered: those of a server that
-// died while the connection was kept open.
+// died while the connection was kept open (see ResumeServer).
 // Protocol 7.40, Linux 6.9.
 func (ms *Server) ResendNotify() Status {
 	if !ms.kernelSettings.SupportsNotify(NOTIFY_RESEND) {
@@ -856,9 +862,10 @@ func (ms *Server) WaitMount() error {
 	if err != nil {
 		return err
 	}
-	if parseFuseFd(ms.mountPoint) >= 0 {
-		// Magic `/dev/fd/N` mountpoint. We don't know the real mountpoint, so
-		// we cannot run the poll hack.
+	if ms.mountPoint == "" || parseFuseFd(ms.mountPoint) >= 0 {
+		// Magic `/dev/fd/N` mountpoint, or a resumed connection
+		// (ResumeServer) not told its mountpoint. We don't know the real
+		// mountpoint, so we cannot run the poll hack.
 		return nil
 	}
 	return pollHack(ms.mountPoint)
