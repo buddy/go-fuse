@@ -261,3 +261,42 @@ func TestEscapedMountOption(t *testing.T) {
 		t.Errorf("mountinfo(%q): got %q want %q", mnt, m.Source, fsname)
 	}
 }
+
+// TestMagicMountpointWithDirectMount checks that a /dev/fd/N mountpoint
+// serves that connection with DirectMount too, instead of mounting a new
+// one at /dev/fd/N.
+func TestMagicMountpointWithDirectMount(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	mnt := t.TempDir()
+	opts := &MountOptions{Name: "devfd", MaxWrite: defaultMaxWrite}
+	fd, err := mountDirect(mnt, opts, make(chan error, 1))
+	if err != nil {
+		t.Skipf("mount: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Unmount(mnt, syscall.MNT_DETACH) })
+
+	devfd := fmt.Sprintf("/dev/fd/%d", fd)
+	o := *opts
+	o.DirectMount = true
+	srv, err := NewServer(NewDefaultRawFileSystem(), devfd, &o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// what a direct mount would have left there
+	t.Cleanup(func() { _ = syscall.Unmount(devfd, syscall.MNT_DETACH) })
+	var got int
+	if err := srv.fuseFD.withFD(func(f int) { got = f }); err != nil {
+		t.Fatal(err)
+	}
+	if got != fd {
+		t.Fatalf("the server reads fd %d, want the connection's %d", got, fd)
+	}
+	go srv.Serve()
+	// served: the root answers (ENOSYS from the default file system)
+	var st syscall.Stat_t
+	if err := syscall.Stat(mnt, &st); err != nil && err != syscall.ENOSYS {
+		t.Fatalf("stat: %v", err)
+	}
+}

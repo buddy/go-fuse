@@ -169,26 +169,26 @@ func callFusermount(mountPoint string, opts *MountOptions) (fd int, err error) {
 // Create a FUSE FS on the specified mount point.  The returned
 // mount point is always absolute.
 func mount(mountPoint string, opts *MountOptions, ready chan<- error) (fd int, err error) {
-	if opts.DirectMount || opts.DirectMountStrict {
-		fd, err := mountDirect(mountPoint, opts, ready)
-		if err == nil {
-			return fd, nil
-		} else if opts.Debug {
-			opts.Logger.Printf("mount: failed to do direct mount: %s", err)
-		}
-		if opts.DirectMountStrict {
-			return -1, err
-		}
-	}
-
-	// Magic `/dev/fd/N` mountpoint. See the docs for NewServer() for how this
-	// works.
+	// Magic `/dev/fd/N` mountpoint: the connection exists already, so
+	// there is nothing to mount, with DirectMount or without. See the
+	// docs for NewServer() for how this works.
 	fd = parseFuseFd(mountPoint)
 	if fd >= 0 {
 		if opts.Debug {
 			opts.Logger.Printf("mount: magic mountpoint %q, using fd %d", mountPoint, fd)
 		}
 	} else {
+		if opts.DirectMount || opts.DirectMountStrict {
+			fd, err := mountDirect(mountPoint, opts, ready)
+			if err == nil {
+				return fd, nil
+			} else if opts.Debug {
+				opts.Logger.Printf("mount: failed to do direct mount: %s", err)
+			}
+			if opts.DirectMountStrict {
+				return -1, err
+			}
+		}
 		// Usual case: mount via the `fusermount` suid helper
 		fd, err = callFusermount(mountPoint, opts)
 		if err != nil {
