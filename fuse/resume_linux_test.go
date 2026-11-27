@@ -210,6 +210,24 @@ func resumeChild(mode string) {
 	select {}
 }
 
+// lockedBuffer collects a process's output while it runs, to be read meanwhile.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
@@ -313,7 +331,7 @@ func TestResumeAfterTheServerDied(t *testing.T) {
 	}
 
 	// a process with its working directory in the mount
-	var shOut bytes.Buffer
+	var shOut lockedBuffer
 	sh := exec.Command("sh", "-c", "cd "+filepath.Join(mnt, "d")+" && while true; do cat g >/dev/null || echo FAIL; sleep 0.02; done")
 	sh.Stdout, sh.Stderr = &shOut, &shOut
 	// its own process group, killed whole: a cat left waiting on the mount
